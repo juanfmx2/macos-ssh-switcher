@@ -1,0 +1,3 @@
+# Per-machine Claude Code settings (memory location etc.)
+.claude/settings.local.json
+.DS_Store
