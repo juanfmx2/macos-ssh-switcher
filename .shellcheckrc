@@ -1,0 +1,4 @@
+# Scripts target macOS /bin/bash 3.2; lib/shell/commands.sh is also sourced by zsh.
+shell=bash
+external-sources=true
+source-path=SCRIPTDIR
