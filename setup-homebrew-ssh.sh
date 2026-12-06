@@ -22,6 +22,7 @@ zshrc="$HOME/.zshrc"
 ssh_config="$HOME/.ssh/config"
 brew_agent="/opt/homebrew/bin/ssh-agent"
 pkcs11_lib="/opt/homebrew/lib/libykcs11.dylib"
+opensc_lib="/opt/homebrew/lib/opensc-pkcs11.so"
 stamp=$(date +%Y%m%d-%H%M%S)
 
 step() { print -P "\n%F{cyan}==>%f $1"; }
@@ -59,9 +60,18 @@ wait_unloaded() {
 step "1/6 Checking prerequisites"
 [[ -x "$brew_agent" ]] || die "$brew_agent not found. Run: brew install openssh"
 [[ -e "$pkcs11_lib" ]] || die "$pkcs11_lib not found. Run: brew install yubico-piv-tool"
-[[ -e /opt/homebrew/lib/opensc-pkcs11.so ]] || info "(optional) opensc not installed: brew install opensc"
 info "Homebrew ssh-agent: $brew_agent"
 info "YubiKey PKCS#11:    $pkcs11_lib -> ${pkcs11_lib:A}"
+if [[ -e "$opensc_lib" ]]; then
+  info "OpenSC PKCS#11:     $opensc_lib -> ${opensc_lib:A}"
+else
+  warn "$opensc_lib not found: sc-add (non-YubiKey cards) needs: brew install opensc"
+fi
+if [[ -x /opt/homebrew/bin/sdl-freerdp ]]; then
+  info "FreeRDP:            /opt/homebrew/bin/sdl-freerdp"
+else
+  info "(optional) FreeRDP not installed; sc-ssh-win-rdp needs: brew install freerdp"
+fi
 
 # ---------------------------------------------------------------------------
 step "2/6 Writing LaunchAgent $plist"
@@ -164,6 +174,58 @@ if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
 fi
 # Remove-then-add: re-adding an already-loaded card makes the agent say "agent refused operation".
 alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
+# Non-YubiKey cards (e.g. GIDS) via Homebrew OpenSC. Not /Library/OpenSC/...: the agent's -P allowlist refuses it.
+export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
+alias sc-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
+
+# sc-ssh-jump <jump-host> <local-port> <target-host>:<target-port>
+# Background port forward localhost:<local-port> -> <target> through <jump-host> (user@host or a
+# ~/.ssh/config Host). Logs in with the OpenSC card via the agent, then unloads the card from the
+# agent so other apps (e.g. RDP smartcard redirection) can use it. Reuses an existing listener.
+sc-ssh-jump() {
+  if (( $# != 3 )) || [[ $2 != <1-65535> || $3 != *:<1-65535> ]]; then
+    print -u2 "usage: sc-ssh-jump <jump-host> <local-port> <target-host>:<target-port>"
+    return 2
+  fi
+  local jump=$1 lport=$2 target=$3
+  if lsof -nP -iTCP:"$lport" -sTCP:LISTEN >/dev/null 2>&1; then
+    print "sc-ssh-jump: localhost:$lport is already listening, reusing it"
+    return 0
+  fi
+  if [[ ! -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
+    print -u2 "sc-ssh-jump: Homebrew ssh-agent is not running (run setup-homebrew-ssh.sh)"
+    return 1
+  fi
+  ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
+  ssh-add -s "$OPENSC_LIB" || return 1
+  if ! ssh -f -n -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "$lport:$target" "$jump"; then
+    ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
+    print -u2 "sc-ssh-jump: could not open the tunnel"
+    return 1
+  fi
+  ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
+  print "sc-ssh-jump: localhost:$lport -> $target via $jump (card released from the agent)"
+}
+
+# sc-ssh-win-rdp <jump-host> <local-port> <rdp-host>[:<rdp-port>] [extra sdl-freerdp options...]
+# Runs sc-ssh-jump (RDP port defaults to 3389), then opens FreeRDP with smartcard redirection.
+# Windows App doesn't redirect these cards; FreeRDP does. /u: /p: (empty) skip FreeRDP's TLS
+# credentials dialog without attempting a login, so Windows shows its own (smartcard) login screen.
+sc-ssh-win-rdp() {
+  if (( $# < 3 )); then
+    print -u2 "usage: sc-ssh-win-rdp <jump-host> <local-port> <rdp-host>[:<rdp-port>] [sdl-freerdp options...]"
+    return 2
+  fi
+  local jump=$1 lport=$2 target=$3
+  shift 3
+  [[ $target == *:* ]] || target="$target:3389"
+  if ! command -v sdl-freerdp >/dev/null 2>&1; then
+    print -u2 "sc-ssh-win-rdp: sdl-freerdp not found (brew install freerdp)"
+    return 1
+  fi
+  sc-ssh-jump "$jump" "$lport" "$target" || return
+  sdl-freerdp /v:"localhost:$lport" /u: /p: /sec:tls /cert:tofu /smartcard +dynamic-resolution "$@"
+}
 # <<< homebrew-ssh <<<
 EOF
 install_if_changed "$zshrc" "$tmp"
@@ -205,6 +267,6 @@ if print -r -- "$rest" | grep -Eqi '^[[:space:]]*identityagent[[:space:]]+~/.ssh
 fi
 
 # ---------------------------------------------------------------------------
-print -P "\n%F{green}Done.%f Open a NEW terminal (or run: exec zsh), then: yk-add"
+print -P "\n%F{green}Done.%f Open a NEW terminal (or run: exec zsh), then: yk-add (YubiKey) and/or sc-add (OpenSC card)"
 print "Status:"
 zsh "$script_dir/status.sh"
