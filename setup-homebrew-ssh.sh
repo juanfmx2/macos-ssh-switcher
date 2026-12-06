@@ -1,6 +1,6 @@
-#!/bin/zsh
-# setup-homebrew-ssh.sh — switch to Homebrew OpenSSH + a launchd-managed ssh-agent
-# that can load the YubiKey PKCS#11 module. Idempotent: safe to run repeatedly.
+#!/bin/bash
+# setup-homebrew-ssh.sh: switch to Homebrew OpenSSH + a launchd-managed ssh-agent that can load
+# PKCS#11 smartcards (YubiKey via libykcs11, others via OpenSC). Idempotent: safe to run repeatedly.
 #
 # Changes it makes (backups are written as <file>.bak-<timestamp> whenever a file changes):
 #   ~/Library/LaunchAgents/com.user.yubikey-ssh-agent.plist   (written)
@@ -8,265 +8,66 @@
 #   launchd: com.user.yubikey-ssh-agent    -> enabled + (re)loaded
 #   ~/.zshrc        -> managed "homebrew-ssh" block (legacy hand-written lines removed)
 #   ~/.ssh/config   -> managed "homebrew-ssh" block at the top
+#   ~/.config/homebrew-ssh/commands.sh -> symlink to lib/shell/commands.sh (terminal commands)
+# Started as 'zsh script' (the old way)? Re-run under bash before any bash-only syntax is parsed.
+if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
 set -euo pipefail
 
-script_dir=${0:A:h}
-uid=$(id -u)
-domain="gui/$uid"
-yk_label="com.user.yubikey-ssh-agent"
-apple_label="com.openssh.ssh-agent"
-plist="$HOME/Library/LaunchAgents/$yk_label.plist"
-sock="$HOME/.ssh/yubikey-agent.sock"
-log="$HOME/Library/Logs/yubikey-ssh-agent.log"
-zshrc="$HOME/.zshrc"
-ssh_config="$HOME/.ssh/config"
-brew_agent="/opt/homebrew/bin/ssh-agent"
-pkcs11_lib="/opt/homebrew/lib/libykcs11.dylib"
-opensc_lib="/opt/homebrew/lib/opensc-pkcs11.so"
-stamp=$(date +%Y%m%d-%H%M%S)
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=lib/common.sh
+source "$here/lib/common.sh"
+# shellcheck source=lib/launchd.sh
+source "$here/lib/launchd.sh"
+# shellcheck source=lib/dotfiles.sh
+source "$here/lib/dotfiles.sh"
 
-step() { print -P "\n%F{cyan}==>%f $1"; }
-info() { print -- "    $1"; }
-warn() { print -P "    %F{yellow}WARNING:%f $1"; }
-die()  { print -P "%F{red}ERROR:%f $1" >&2; exit 1; }
-
-# Replace $1 with the content of temp file $2 only if different; back up first.
-install_if_changed() {
-  local target=$1 new=$2
-  if [[ -f "$target" ]] && cmp -s "$target" "$new"; then
-    info "$target already up to date"
-    rm -f "$new"
-    return
+check_prereqs() {
+  [[ -x $BREW_AGENT ]] || die "$BREW_AGENT not found. Run: brew install openssh"
+  [[ -e $PKCS11_LIB ]] || die "$PKCS11_LIB not found. Run: brew install yubico-piv-tool"
+  info "Homebrew ssh-agent: $BREW_AGENT"
+  info "YubiKey PKCS#11:    $PKCS11_LIB -> $(resolved_path "$PKCS11_LIB")"
+  if [[ -e $OPENSC_LIB ]]; then
+    info "OpenSC PKCS#11:     $OPENSC_LIB -> $(resolved_path "$OPENSC_LIB")"
+  else
+    warn "$OPENSC_LIB not found: sc-add (non-YubiKey cards) needs: brew install opensc"
   fi
-  if [[ -e "$target" ]]; then
-    cp -p "$target" "$target.bak-$stamp"
-    info "backup: $target.bak-$stamp"
+  if [[ -x $FREERDP ]]; then
+    info "FreeRDP:            $FREERDP"
+  else
+    info "(optional) FreeRDP not installed; sc-ssh-win-rdp needs: brew install freerdp"
   fi
-  cat "$new" > "$target"   # 'cat >' keeps permissions and follows symlinks
-  rm -f "$new"
-  info "updated $target"
 }
 
-wait_unloaded() {
-  local i
-  for i in {1..20}; do
-    launchctl print "$domain/$1" >/dev/null 2>&1 || return 0
-    sleep 0.25
-  done
-  return 1
+write_plist() {
+  local tmp
+  mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
+  tmp=$(mktemp)
+  render_template "$TEMPLATES/yubikey-ssh-agent.plist.in" \
+    LABEL="$YK_LABEL" REPO_DIR="$REPO_DIR" SOCK="$SOCK" AGENT="$BREW_AGENT" \
+    LOG="$LOG" BREW_PREFIX="$BREW_PREFIX" >"$tmp"
+  plutil -lint "$tmp" >/dev/null || die "generated plist failed plutil -lint ($tmp)"
+  install_if_changed "$PLIST" "$tmp"
+  chmod 644 "$PLIST"
 }
 
-# ---------------------------------------------------------------------------
-step "1/6 Checking prerequisites"
-[[ -x "$brew_agent" ]] || die "$brew_agent not found. Run: brew install openssh"
-[[ -e "$pkcs11_lib" ]] || die "$pkcs11_lib not found. Run: brew install yubico-piv-tool"
-info "Homebrew ssh-agent: $brew_agent"
-info "YubiKey PKCS#11:    $pkcs11_lib -> ${pkcs11_lib:A}"
-if [[ -e "$opensc_lib" ]]; then
-  info "OpenSC PKCS#11:     $opensc_lib -> ${opensc_lib:A}"
-else
-  warn "$opensc_lib not found: sc-add (non-YubiKey cards) needs: brew install opensc"
-fi
-if [[ -x /opt/homebrew/bin/sdl-freerdp ]]; then
-  info "FreeRDP:            /opt/homebrew/bin/sdl-freerdp"
-else
-  info "(optional) FreeRDP not installed; sc-ssh-win-rdp needs: brew install freerdp"
-fi
-
-# ---------------------------------------------------------------------------
-step "2/6 Writing LaunchAgent $plist"
-mkdir -p "${plist:h}" "${log:h}"
-tmp=$(mktemp)
-cat > "$tmp" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>$yk_label</string>
-
-    <!-- Generated by $script_dir/setup-homebrew-ssh.sh -->
-    <!-- rm -f: clear the stale socket left by the previous boot, otherwise ssh-agent cannot bind and exits 1. -->
-    <!-- -D: stay in foreground for launchd. -P: allowlist of PKCS#11 providers (matched on the resolved Cellar path). -->
-    <key>ProgramArguments</key>
-    <array>
-        <string>/bin/sh</string>
-        <string>-c</string>
-        <string>rm -f $sock; exec $brew_agent -D -a $sock -P '/opt/homebrew/Cellar/yubico-piv-tool/*,/opt/homebrew/Cellar/opensc/*'</string>
-    </array>
-
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-
-    <key>StandardErrorPath</key>
-    <string>$log</string>
-</dict>
-</plist>
-EOF
-plutil -lint "$tmp" >/dev/null || die "generated plist failed plutil -lint ($tmp)"
-install_if_changed "$plist" "$tmp"
-chmod 644 "$plist"
-
-# ---------------------------------------------------------------------------
-step "3/6 Disabling Apple's ssh-agent ($apple_label)"
-launchctl disable "$domain/$apple_label"
-info "disabled (persists across reboots)"
-if launchctl print "$domain/$apple_label" >/dev/null 2>&1; then
-  launchctl bootout "$domain/$apple_label" 2>/dev/null || true
-  wait_unloaded "$apple_label" && info "unloaded" || warn "still loaded; it will be gone after a reboot"
-else
-  info "already not loaded"
-fi
-
-# ---------------------------------------------------------------------------
-step "4/6 (Re)starting Homebrew agent ($yk_label)"
-if launchctl print "$domain/$yk_label" >/dev/null 2>&1; then
-  launchctl bootout "$domain/$yk_label" 2>/dev/null || true
-  wait_unloaded "$yk_label" || die "could not unload $yk_label"
-  info "stopped old instance"
-fi
-rm -f "$sock"
-launchctl enable "$domain/$yk_label"
-launchctl bootstrap "$domain" "$plist"
-info "loaded and enabled"
-for i in {1..20}; do [[ -S "$sock" ]] && break; sleep 0.25; done
-[[ -S "$sock" ]] && info "socket is up: $sock" || die "socket did not appear; check $log"
-
-# ---------------------------------------------------------------------------
-step "5/6 Updating $zshrc"
-legacy_zsh=$(mktemp)
-# Lines previously added by hand (compared after stripping trailing whitespace).
-cat > "$legacy_zsh" <<'EOF'
-# use homebrew openssh
-export PATH="/opt/homebrew/opt/openssh/bin:$PATH"
-# Variables for yubikey# Variables for yubikey# Variables for yubikey
-export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"
-export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"
-# --- SSH: Homebrew OpenSSH + YubiKey (PIV/PKCS#11) ---
-export PATH="/opt/homebrew/opt/openssh/bin:$PATH"          # Homebrew ssh, ssh-add, ... before /usr/bin
-export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"       # our launchd-managed agent
-export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"      # YubiKey PKCS#11 module
-alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
-EOF
-tmp=$(mktemp)
-touch "$zshrc"
-# Drop: legacy lines, any previous managed block, and trailing blank lines.
-awk '
-  NR==FNR { legacy[$0]=1; next }
-  /^# >>> homebrew-ssh >>>/ { skip=1; next }
-  /^# <<< homebrew-ssh <<</ { skip=0; next }
-  skip { next }
-  { l=$0; sub(/[ \t]+$/, "", l); if (l in legacy) next; buf[++n]=$0 }
-  END { while (n>0 && buf[n] ~ /^[ \t]*$/) n--; for (i=1;i<=n;i++) print buf[i] }
-' "$legacy_zsh" "$zshrc" > "$tmp"
-rm -f "$legacy_zsh"
-cat >> "$tmp" <<'EOF'
-
-# >>> homebrew-ssh >>> (managed by ~/fix-ssh/setup-homebrew-ssh.sh; edits inside are overwritten)
-# Homebrew OpenSSH + YubiKey (PIV/PKCS#11). Only active while the launchd agent's socket exists,
-# so ~/fix-ssh/use-apple-ssh.sh (which removes the socket) falls back to Apple's /usr/bin/ssh.
-export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"
-if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
-  export PATH="/opt/homebrew/opt/openssh/bin:$PATH"
-  export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"
-fi
-# Remove-then-add: re-adding an already-loaded card makes the agent say "agent refused operation".
-alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
-# Non-YubiKey cards (e.g. GIDS) via Homebrew OpenSC. Not /Library/OpenSC/...: the agent's -P allowlist refuses it.
-export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
-alias sc-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
-
-# sc-ssh-jump <jump-host> <local-port> <target-host>:<target-port>
-# Background port forward localhost:<local-port> -> <target> through <jump-host> (user@host or a
-# ~/.ssh/config Host). Logs in with the OpenSC card via the agent, then unloads the card from the
-# agent so other apps (e.g. RDP smartcard redirection) can use it. Reuses an existing listener.
-sc-ssh-jump() {
-  if (( $# != 3 )) || [[ $2 != <1-65535> || $3 != *:<1-65535> ]]; then
-    print -u2 "usage: sc-ssh-jump <jump-host> <local-port> <target-host>:<target-port>"
-    return 2
-  fi
-  local jump=$1 lport=$2 target=$3
-  if lsof -nP -iTCP:"$lport" -sTCP:LISTEN >/dev/null 2>&1; then
-    print "sc-ssh-jump: localhost:$lport is already listening, reusing it"
-    return 0
-  fi
-  if [[ ! -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
-    print -u2 "sc-ssh-jump: Homebrew ssh-agent is not running (run setup-homebrew-ssh.sh)"
-    return 1
-  fi
-  ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
-  ssh-add -s "$OPENSC_LIB" || return 1
-  if ! ssh -f -n -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "$lport:$target" "$jump"; then
-    ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
-    print -u2 "sc-ssh-jump: could not open the tunnel"
-    return 1
-  fi
-  ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1
-  print "sc-ssh-jump: localhost:$lport -> $target via $jump (card released from the agent)"
+main() {
+  step "1/7 Checking prerequisites"
+  check_prereqs
+  step "2/7 Writing LaunchAgent $PLIST"
+  write_plist
+  step "3/7 Disabling Apple's ssh-agent ($APPLE_LABEL)"
+  disable_apple_agent
+  step "4/7 (Re)starting Homebrew agent ($YK_LABEL)"
+  restart_yk_agent
+  step "5/7 Updating $ZSHRC"
+  update_zshrc
+  step "6/7 Updating $SSH_CONFIG"
+  update_ssh_config
+  step "7/7 Linking terminal commands"
+  link_shell_commands
+  done_msg "Open a NEW terminal (or run: exec zsh), then: yk-add (YubiKey) and/or sc-add (OpenSC card)"
+  echo "Status:"
+  bash "$here/status.sh"
 }
 
-# sc-ssh-win-rdp <jump-host> <local-port> <rdp-host>[:<rdp-port>] [extra sdl-freerdp options...]
-# Runs sc-ssh-jump (RDP port defaults to 3389), then opens FreeRDP with smartcard redirection.
-# Windows App doesn't redirect these cards; FreeRDP does. /u: /p: (empty) skip FreeRDP's TLS
-# credentials dialog without attempting a login, so Windows shows its own (smartcard) login screen.
-sc-ssh-win-rdp() {
-  if (( $# < 3 )); then
-    print -u2 "usage: sc-ssh-win-rdp <jump-host> <local-port> <rdp-host>[:<rdp-port>] [sdl-freerdp options...]"
-    return 2
-  fi
-  local jump=$1 lport=$2 target=$3
-  shift 3
-  [[ $target == *:* ]] || target="$target:3389"
-  if ! command -v sdl-freerdp >/dev/null 2>&1; then
-    print -u2 "sc-ssh-win-rdp: sdl-freerdp not found (brew install freerdp)"
-    return 1
-  fi
-  sc-ssh-jump "$jump" "$lport" "$target" || return
-  sdl-freerdp /v:"localhost:$lport" /u: /p: /sec:tls /cert:tofu /smartcard +dynamic-resolution "$@"
-}
-# <<< homebrew-ssh <<<
-EOF
-install_if_changed "$zshrc" "$tmp"
-
-# ---------------------------------------------------------------------------
-step "6/6 Updating $ssh_config"
-mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-[[ -f "$ssh_config" ]] || { touch "$ssh_config"; chmod 600 "$ssh_config"; }
-block=$(cat <<'EOF'
-# >>> homebrew-ssh >>> (managed by ~/fix-ssh/setup-homebrew-ssh.sh; edits inside are overwritten)
-# Use the YubiKey agent only while it is running (socket exists); otherwise ssh uses $SSH_AUTH_SOCK.
-# Also applies to GUI apps that never read ~/.zshrc.
-Match exec "test -S ~/.ssh/yubikey-agent.sock"
-    IdentityAgent ~/.ssh/yubikey-agent.sock
-Match all
-# <<< homebrew-ssh <<<
-EOF
-)
-tmp=$(mktemp)
-# Strip any previous managed block; then decide what to do with the rest.
-rest=$(awk '/^# >>> homebrew-ssh >>>/{s=1;next} /^# <<< homebrew-ssh <<</{s=0;next} !s' "$ssh_config")
-rest_norm=$(print -r -- "$rest" | sed -E 's/[[:space:]]+$//' | sed '/^$/d')
-legacy_cfg=$'Host *\nIdentityAgent ~/.ssh/yubikey-agent.sock'
-if [[ "$(print -r -- "$rest_norm" | sed -E 's/^[[:space:]]+//')" == "$legacy_cfg" ]]; then
-  info "replacing the old unconditional 'Host * / IdentityAgent' config"
-  rest=""
-fi
-# Drop leading blank lines from the remainder.
-rest=$(print -r -- "$rest" | sed '/./,$!d')
-{
-  print -r -- "$block"
-  if [[ -n "$rest" ]]; then print; print -r -- "$rest"; fi
-} > "$tmp"
-install_if_changed "$ssh_config" "$tmp"
-chmod 600 "$ssh_config"
-if print -r -- "$rest" | grep -Eqi '^[[:space:]]*identityagent[[:space:]]+~/.ssh/yubikey-agent.sock'; then
-  warn "$ssh_config still has an unconditional 'IdentityAgent ~/.ssh/yubikey-agent.sock' outside the managed block."
-  warn "Remove it, or use-apple-ssh.sh mode will point ssh at a dead socket."
-fi
-
-# ---------------------------------------------------------------------------
-print -P "\n%F{green}Done.%f Open a NEW terminal (or run: exec zsh), then: yk-add (YubiKey) and/or sc-add (OpenSC card)"
-print "Status:"
-zsh "$script_dir/status.sh"
+main "$@"

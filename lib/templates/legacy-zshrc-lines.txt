@@ -1,0 +1,10 @@
+# use homebrew openssh
+export PATH="/opt/homebrew/opt/openssh/bin:$PATH"
+# Variables for yubikey# Variables for yubikey# Variables for yubikey
+export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"
+export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"
+# --- SSH: Homebrew OpenSSH + YubiKey (PIV/PKCS#11) ---
+export PATH="/opt/homebrew/opt/openssh/bin:$PATH"          # Homebrew ssh, ssh-add, ... before /usr/bin
+export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"       # our launchd-managed agent
+export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"      # YubiKey PKCS#11 module
+alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'

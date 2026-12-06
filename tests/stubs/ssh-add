@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fake ssh-add: records calls. -l prints $STUB_SSH_ADD_L_OUT and exits $STUB_SSH_ADD_L_RC (default 1).
+printf 'ssh-add %s\n' "$*" >>"${STUB_STATE:?}/calls"
+if [[ ${1:-} == -l ]]; then
+  echo "${STUB_SSH_ADD_L_OUT:-The agent has no identities.}"
+  exit "${STUB_SSH_ADD_L_RC:-1}"
+fi
+exit "${STUB_SSH_ADD_RC:-0}"

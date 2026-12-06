@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake Homebrew ssh-agent (only needs to exist and be executable).
+exit 0

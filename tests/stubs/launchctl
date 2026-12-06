@@ -1,0 +1,40 @@
+#!/bin/bash
+# Fake launchctl for tests. Records every call in $STUB_STATE/calls and keeps state as files:
+# loaded.<label> (content = state, e.g. "running") and disabled.<label>.
+set -u
+state=${STUB_STATE:?STUB_STATE not set}
+printf 'launchctl %s\n' "$*" >>"$state/calls"
+label() { printf '%s' "${1##*/}"; }
+
+case $1 in
+  print)
+    l=$(label "$2")
+    [[ -f "$state/loaded.$l" ]] || exit 113
+    printf '%s = {\n\tstate = %s\n\tlast exit code = (never exited)\n}\n' "$2" "$(cat "$state/loaded.$l")"
+    ;;
+  print-disabled)
+    printf 'disabled services = {\n'
+    for f in "$state"/disabled.*; do
+      [[ -e $f ]] || continue
+      printf '\t"%s" => disabled\n' "${f##*/disabled.}"
+    done
+    printf '}\n'
+    ;;
+  enable) rm -f "$state/disabled.$(label "$2")" ;;
+  disable) : >"$state/disabled.$(label "$2")" ;;
+  bootout)
+    l=$(label "$2")
+    [[ -f "$state/loaded.$l" ]] || exit 3
+    rm -f "$state/loaded.$l"
+    ;;
+  bootstrap)
+    l=$(basename "$3" .plist)
+    if [[ $l == com.user.yubikey-ssh-agent ]]; then
+      echo running >"$state/loaded.$l"
+      "$(dirname "$0")/make-socket" "$HOME/.ssh/yubikey-agent.sock"
+    else
+      echo "not running" >"$state/loaded.$l"
+    fi
+    ;;
+  *) exit 64 ;;
+esac

@@ -1,0 +1,7 @@
+# >>> homebrew-ssh >>> (managed by @REPO_DIR@/setup-homebrew-ssh.sh; edits inside are overwritten)
+# Use the YubiKey agent only while it is running (socket exists); otherwise ssh uses $SSH_AUTH_SOCK.
+# Also applies to GUI apps that never read ~/.zshrc.
+Match exec "test -S ~/.ssh/yubikey-agent.sock"
+    IdentityAgent ~/.ssh/yubikey-agent.sock
+Match all
+# <<< homebrew-ssh <<<

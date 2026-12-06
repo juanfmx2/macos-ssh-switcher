@@ -1,0 +1,5 @@
+#!/bin/bash
+# make-socket PATH: leave a unix socket file at PATH (perl ships with macOS).
+set -eu
+rm -f "$1"
+perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type => SOCK_STREAM(), Local => $ARGV[0], Listen => 1) or die "$!\n"' "$1"

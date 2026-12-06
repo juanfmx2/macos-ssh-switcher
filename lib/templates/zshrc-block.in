@@ -1,0 +1,14 @@
+# >>> homebrew-ssh >>> (managed by @REPO_DIR@/setup-homebrew-ssh.sh; edits inside are overwritten)
+# Homebrew OpenSSH + YubiKey (PIV/PKCS#11). Only active while the launchd agent's socket exists,
+# so @REPO_DIR@/use-apple-ssh.sh (which removes the socket) falls back to Apple's /usr/bin/ssh.
+export PKCS11_LIB="@BREW_PREFIX@/lib/libykcs11.dylib"
+export OPENSC_LIB="@BREW_PREFIX@/lib/opensc-pkcs11.so"
+if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
+  export PATH="@BREW_PREFIX@/opt/openssh/bin:$PATH"
+  export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"
+fi
+# yk-add, sc-add, sc-ssh-jump, sc-ssh-win-rdp: loaded live from the repo through a symlink made by setup.
+if [[ -r "$HOME/.config/homebrew-ssh/commands.sh" ]]; then
+  source "$HOME/.config/homebrew-ssh/commands.sh"
+fi
+# <<< homebrew-ssh <<<
