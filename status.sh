@@ -62,7 +62,7 @@ if [[ -S "$sock" ]]; then
   SSH_AUTH_SOCK="$sock" /opt/homebrew/bin/ssh-add -l 2>&1 | sed 's/^/  /'
   case ${pipestatus[1]} in
     0) print "  -> agent reachable, has keys" ;;
-    1) print "  -> agent reachable, no keys yet (run: yk-add or hp-add)" ;;
+    1) print "  -> agent reachable, no keys yet (run: yk-add or sc-add)" ;;
     *) print "  -> CANNOT CONNECT to agent" ;;
   esac
 else

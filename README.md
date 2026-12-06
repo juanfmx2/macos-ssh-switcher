@@ -44,16 +44,44 @@ if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
 fi
 alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
 export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
-alias hp-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
+alias sc-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
+sc-ssh-jump()    { ... }   # see "Smartcard SSH tunnel and RDP" below
+sc-ssh-win-rdp() { ... }
 ```
 
-**Other smartcards (`hp-add`).** `libykcs11` only talks to YubiKeys: with any other card in the reader,
-`pkcs11-tool --module $PKCS11_LIB -L` shows the slot as `(empty)` and `yk-add` fails. `hp-add` loads the card
+**Other smartcards (`sc-add`).** `libykcs11` only talks to YubiKeys: with any other card in the reader,
+`pkcs11-tool --module $PKCS11_LIB -L` shows the slot as `(empty)` and `yk-add` fails. `sc-add` loads the card
 through Homebrew's OpenSC module instead (e.g. a GIDS card). Notes:
 - Use `/opt/homebrew/lib/opensc-pkcs11.so`, **not** `/Library/OpenSC/lib/opensc-pkcs11.so` from the OpenSC `.pkg`
   installer. The agent's `-P` allowlist only matches `/opt/homebrew/Cellar/opensc/*`, so it refuses the `.pkg` copy.
 - OpenSC also reads YubiKeys, so with both plugged in, `ssh-add -l` may list the YubiKey key twice. That's harmless.
 - Check what the card offers without a PIN: `ssh-keygen -D "$OPENSC_LIB"`.
+
+**Smartcard SSH tunnel and RDP (`sc-ssh-jump`, `sc-ssh-win-rdp`).** Two shell functions for reaching a
+smartcard-only Windows machine through an SSH jump host. Host names and ports are always arguments, never
+stored in this repo. `<jump-host>` can be `user@host` or a `Host` entry in your own `~/.ssh/config`.
+```zsh
+sc-ssh-jump    <jump-host> <local-port> <target-host>:<target-port>
+sc-ssh-win-rdp <jump-host> <local-port> <rdp-host>[:<rdp-port>] [extra sdl-freerdp options...]
+
+# examples
+sc-ssh-jump    jump@gw.example.com 13389 desktop.corp.example:3389
+sc-ssh-win-rdp jump@gw.example.com 13389 desktop.corp.example        # RDP port defaults to 3389
+sc-ssh-win-rdp my-gw 13389 desktop.corp.example /f                     # extra args go to sdl-freerdp
+```
+- `sc-ssh-jump` loads the card into the agent (card PIN), opens a background `ssh -f -N -L` through the jump host,
+  then **unloads the card from the agent** so the RDP session can use it. If `localhost:<local-port>` is already
+  listening, it reuses that tunnel and doesn't ask for the PIN. To close the tunnel: `pkill -f 'ssh -f -n -N .*-L <local-port>:'`.
+- `sc-ssh-win-rdp` runs `sc-ssh-jump`, then
+  `sdl-freerdp /v:localhost:<port> /u: /p: /sec:tls /cert:tofu /smartcard +dynamic-resolution`. Needs `brew install freerdp`.
+  `sdl-freerdp` opens a native macOS window, so XQuartz isn't needed (that's only for `xfreerdp`).
+- Why FreeRDP and not Windows App: Windows App on macOS reaches the Windows login screen but doesn't redirect these
+  cards. FreeRDP does.
+- Why `/u: /p:` (empty): in TLS mode FreeRDP shows a credentials dialog unless both are set, and on macOS that SDL
+  dialog closes on its own (`ERRCONNECT_CONNECT_CANCELLED` in `transport_connect_tls`). Empty values skip it without
+  attempting a login, so Windows shows its own login screen; pick the smart card under **Sign-in options**.
+  `/sec:tls` because NLA would need a password. `/cert:tofu` trusts the server certificate on first use and warns if it changes.
+- Window: resizable (`+dynamic-resolution`); **Ctrl+Alt+Enter** toggles full screen; add `/scale-desktop:150` if text is tiny.
 
 **`~/.ssh/config`** (managed block at the top). This also covers GUI apps like VS Code and git clients, which never read `.zshrc`:
 ```
@@ -131,7 +159,9 @@ What `status.sh` reports:
 | Symptom | Cause / fix |
 |---|---|
 | `agent refused operation` on `ssh-add -s` | The card is already loaded: use `yk-add`, which removes it first. Or the PKCS#11 path isn't allowed by `-P`: check `realpath $PKCS11_LIB` is under `/opt/homebrew/Cellar/yubico-piv-tool/` (and `realpath $OPENSC_LIB` under `/opt/homebrew/Cellar/opensc/`). |
-| `yk-add` fails with a non-YubiKey card | `libykcs11` can't see it (slot shows `(empty)`). Use `hp-add`, which goes through OpenSC. |
+| `yk-add` fails with a non-YubiKey card | `libykcs11` can't see it (slot shows `(empty)`). Use `sc-add`, which goes through OpenSC. |
+| FreeRDP closes right away with `ERRCONNECT_CONNECT_CANCELLED` | Its credentials or certificate dialog was cancelled. Use `sc-ssh-win-rdp` (passes `/u: /p:` and `/cert:tofu`). If the server certificate changed, move `~/.config/freerdp/server/localhost_<port>.pem` aside and reconnect. |
+| Windows login screen shows no smart card | In Windows App: known not to work with these cards, use `sc-ssh-win-rdp`. In FreeRDP: make sure `/smartcard` was passed and the card is in the reader. |
 | `Connection refused` / `Error connecting to agent` | The agent isn't running. Check `status.sh` and the log. Rerun `setup-homebrew-ssh.sh`. |
 | `last exit code = 1` in status | Read `~/Library/Logs/yubikey-ssh-agent.log`. |
 | Signing fails after unplugging and replugging the YubiKey | The agent's PKCS#11 session is stale: run `yk-add` again. |
