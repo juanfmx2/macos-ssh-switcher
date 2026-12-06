@@ -22,6 +22,7 @@ zshrc="$HOME/.zshrc"
 ssh_config="$HOME/.ssh/config"
 brew_agent="/opt/homebrew/bin/ssh-agent"
 pkcs11_lib="/opt/homebrew/lib/libykcs11.dylib"
+opensc_lib="/opt/homebrew/lib/opensc-pkcs11.so"
 stamp=$(date +%Y%m%d-%H%M%S)
 
 step() { print -P "\n%F{cyan}==>%f $1"; }
@@ -59,9 +60,13 @@ wait_unloaded() {
 step "1/6 Checking prerequisites"
 [[ -x "$brew_agent" ]] || die "$brew_agent not found. Run: brew install openssh"
 [[ -e "$pkcs11_lib" ]] || die "$pkcs11_lib not found. Run: brew install yubico-piv-tool"
-[[ -e /opt/homebrew/lib/opensc-pkcs11.so ]] || info "(optional) opensc not installed: brew install opensc"
 info "Homebrew ssh-agent: $brew_agent"
 info "YubiKey PKCS#11:    $pkcs11_lib -> ${pkcs11_lib:A}"
+if [[ -e "$opensc_lib" ]]; then
+  info "OpenSC PKCS#11:     $opensc_lib -> ${opensc_lib:A}"
+else
+  warn "$opensc_lib not found: hp-add (non-YubiKey cards) needs: brew install opensc"
+fi
 
 # ---------------------------------------------------------------------------
 step "2/6 Writing LaunchAgent $plist"
@@ -164,6 +169,9 @@ if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
 fi
 # Remove-then-add: re-adding an already-loaded card makes the agent say "agent refused operation".
 alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
+# Non-YubiKey cards (e.g. GIDS) via Homebrew OpenSC. Not /Library/OpenSC/...: the agent's -P allowlist refuses it.
+export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
+alias hp-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
 # <<< homebrew-ssh <<<
 EOF
 install_if_changed "$zshrc" "$tmp"
@@ -205,6 +213,6 @@ if print -r -- "$rest" | grep -Eqi '^[[:space:]]*identityagent[[:space:]]+~/.ssh
 fi
 
 # ---------------------------------------------------------------------------
-print -P "\n%F{green}Done.%f Open a NEW terminal (or run: exec zsh), then: yk-add"
+print -P "\n%F{green}Done.%f Open a NEW terminal (or run: exec zsh), then: yk-add (YubiKey) and/or hp-add (OpenSC card)"
 print "Status:"
 zsh "$script_dir/status.sh"

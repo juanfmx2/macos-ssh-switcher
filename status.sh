@@ -55,14 +55,14 @@ print "  ssh:           $(command -v ssh)  ->  $(ssh -V 2>&1)"
 print "  SSH_AUTH_SOCK: ${SSH_AUTH_SOCK:-<unset>}"
 
 hr "A NEW terminal would get (runs 'zsh -i' to read ~/.zshrc)"
-zsh -i -c 'print "  ssh:           $(command -v ssh)  ->  $(ssh -V 2>&1)"; print "  SSH_AUTH_SOCK: ${SSH_AUTH_SOCK:-<unset>}"; print "  PKCS11_LIB:    ${PKCS11_LIB:-<unset>}"' </dev/null 2>/dev/null
+zsh -i -c 'print "  ssh:           $(command -v ssh)  ->  $(ssh -V 2>&1)"; print "  SSH_AUTH_SOCK: ${SSH_AUTH_SOCK:-<unset>}"; print "  PKCS11_LIB:    ${PKCS11_LIB:-<unset>}"; print "  OPENSC_LIB:    ${OPENSC_LIB:-<unset>}"' </dev/null 2>/dev/null
 
 hr "ssh-add -l against the YubiKey agent socket"
 if [[ -S "$sock" ]]; then
   SSH_AUTH_SOCK="$sock" /opt/homebrew/bin/ssh-add -l 2>&1 | sed 's/^/  /'
   case ${pipestatus[1]} in
     0) print "  -> agent reachable, has keys" ;;
-    1) print "  -> agent reachable, no keys yet (run: yk-add)" ;;
+    1) print "  -> agent reachable, no keys yet (run: yk-add or hp-add)" ;;
     *) print "  -> CANNOT CONNECT to agent" ;;
   esac
 else
