@@ -1,4 +1,4 @@
-# fix-ssh: Homebrew OpenSSH + YubiKey (PIV / PKCS#11) on macOS
+# macos-ssh-switcher: Homebrew OpenSSH + smartcards (PIV / PKCS#11) on macOS
 
 These scripts switch this Mac between two SSH setups:
 
@@ -14,8 +14,10 @@ These scripts switch this Mac between two SSH setups:
 | `setup-homebrew-ssh.sh` | Sets up / repairs Homebrew mode. Safe to run any number of times. | yes |
 | `use-apple-ssh.sh` | Switches back to Apple's stock SSH. | yes (launchd only) |
 | `status.sh` | Shows which mode is active and whether the agent works. | **no** (read-only) |
+| `lib/` | Shared code (`common.sh`, `launchd.sh`, `dotfiles.sh`, `report.sh`), the terminal commands (`shell/commands.sh`) and the file templates (`templates/`). | n/a |
+| `tests/`, `tools/`, `Makefile` | Automated checks; see [Development](#development). | no |
 
-Run them with `zsh ~/fix-ssh/<script>`, or with `./<script>` after `chmod +x *.sh`. None of them need `sudo`.
+Run them as `~/macos-ssh-switcher/<script>` (they're bash scripts for macOS's own `/bin/bash`). None of them need `sudo`.
 
 ---
 
@@ -38,16 +40,21 @@ The **only thing that decides the mode** is whether `~/.ssh/yubikey-agent.sock` 
 **`~/.zshrc`** (block between `# >>> homebrew-ssh >>>` and `# <<< homebrew-ssh <<<`)
 ```zsh
 export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"
+export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
 if [[ -S "$HOME/.ssh/yubikey-agent.sock" ]]; then
   export PATH="/opt/homebrew/opt/openssh/bin:$PATH"     # Homebrew ssh first
   export SSH_AUTH_SOCK="$HOME/.ssh/yubikey-agent.sock"  # our agent
 fi
-alias yk-add='ssh-add -e "$PKCS11_LIB" >/dev/null 2>&1; ssh-add -s "$PKCS11_LIB"'
-export OPENSC_LIB="/opt/homebrew/lib/opensc-pkcs11.so"
-alias sc-add='ssh-add -e "$OPENSC_LIB" >/dev/null 2>&1; ssh-add -s "$OPENSC_LIB"'
-sc-ssh-jump()    { ... }   # see "Smartcard SSH tunnel and RDP" below
-sc-ssh-win-rdp() { ... }
+if [[ -r "$HOME/.config/homebrew-ssh/commands.sh" ]]; then
+  source "$HOME/.config/homebrew-ssh/commands.sh"       # yk-add, sc-add, sc-ssh-jump, sc-ssh-win-rdp
+fi
 ```
+
+**Terminal commands.** `~/.config/homebrew-ssh/commands.sh` is a **symlink** to `lib/shell/commands.sh` in this repo
+(setup creates it), so edits to the commands take effect in new terminals without rerunning setup. If you move the
+repo, nothing breaks: the commands just disappear until you rerun setup, and `status.sh` reports the broken link.
+The mode logic above stays inline in `.zshrc` on purpose, so switching modes never depends on the repo.
+(A hard link wouldn't work: git replaces changed files with new ones, so a hard link would keep the old version.)
 
 **Other smartcards (`sc-add`).** `libykcs11` only talks to YubiKeys: with any other card in the reader,
 `pkcs11-tool --module $PKCS11_LIB -L` shows the slot as `(empty)` and `yk-add` fails. `sc-add` loads the card
@@ -111,7 +118,8 @@ So the two switch scripts only change **launchd and the socket**. They never nee
 4. **Homebrew agent on.** If the agent is loaded, unloads it (`bootout`). Then deletes the socket, runs `launchctl enable` and `launchctl bootstrap`, and waits for the socket to appear.
 5. **`~/.zshrc`.** Removes the SSH lines you had added by hand earlier (exact line matches only) and any previous managed block, then appends the current managed block.
 6. **`~/.ssh/config`.** Replaces the old unconditional `Host * / IdentityAgent` with the managed `Match exec` block. Any other config you have is kept below it.
-7. Prints `status.sh`.
+7. **Terminal commands.** Creates or repoints the symlink `~/.config/homebrew-ssh/commands.sh` → `lib/shell/commands.sh`. It never overwrites a regular file there.
+8. Prints `status.sh`.
 
 Every file it changes is backed up first as `<file>.bak-YYYYMMDD-HHMMSS`. Files that are already correct are left alone.
 
@@ -130,20 +138,20 @@ It does **not** edit dotfiles and does **not** uninstall Homebrew packages. To g
 
 ## Testing plan (restart test)
 
-1. **Now:** run `zsh ~/fix-ssh/setup-homebrew-ssh.sh` once. This moves your dotfiles to the conditional blocks. Then open a new terminal and run:
+1. **Now:** run `~/macos-ssh-switcher/setup-homebrew-ssh.sh` once. This moves your dotfiles to the conditional blocks. Then open a new terminal and run:
    ```zsh
-   zsh ~/fix-ssh/status.sh      # Mode: HOMEBREW..., agent reachable
+   ~/macos-ssh-switcher/status.sh      # Mode: HOMEBREW..., agent reachable
    yk-add                       # PIV PIN prompt -> "Card added: /opt/homebrew/lib/libykcs11.dylib"
    ssh-add -L                   # shows your YubiKey public key
    ```
 2. **Restart the Mac.** Open a terminal (don't run any setup) and run:
    ```zsh
-   zsh ~/fix-ssh/status.sh      # expect: running, "last exit: (never exited)", socket exists
+   ~/macos-ssh-switcher/status.sh      # expect: running, "last exit: (never exited)", socket exists
    yk-add
    ssh -T git@github.com        # or: ssh <your-host>
    ```
    If this works, the reboot problem is fixed.
-3. *(Optional)* Test the round trip: run `zsh ~/fix-ssh/use-apple-ssh.sh`, open a new terminal, and run `status.sh`. It should say `APPLE SSH`, `/usr/bin/ssh`, and `OpenSSH ... LibreSSL`. Then run `zsh ~/fix-ssh/setup-homebrew-ssh.sh` to switch back.
+3. *(Optional)* Test the round trip: run `~/macos-ssh-switcher/use-apple-ssh.sh`, open a new terminal, and run `status.sh`. It should say `APPLE SSH`, `/usr/bin/ssh`, and `OpenSSH ... LibreSSL`. Then run `~/macos-ssh-switcher/setup-homebrew-ssh.sh` to switch back.
 
 What `status.sh` reports:
 - **Mode:** `HOMEBREW`, `APPLE`, or `MIXED`. `MIXED` means a switch didn't finish; rerun the script for the mode you want.
@@ -173,16 +181,34 @@ launchctl bootout gui/$(id -u)/com.user.yubikey-ssh-agent
 rm -f ~/.ssh/yubikey-agent.sock
 /opt/homebrew/bin/ssh-agent -d -a ~/.ssh/yubikey-agent.sock -P '/opt/homebrew/Cellar/*'
 # in another terminal: ssh-add -s "$PKCS11_LIB"
-# afterwards: Ctrl-C, then: zsh ~/fix-ssh/setup-homebrew-ssh.sh
+# afterwards: Ctrl-C, then: ~/macos-ssh-switcher/setup-homebrew-ssh.sh
 ```
 
 ## Full rollback (undo everything)
 
 ```zsh
-zsh ~/fix-ssh/use-apple-ssh.sh                                  # launchd back to Apple
+~/macos-ssh-switcher/use-apple-ssh.sh                                  # launchd back to Apple
 rm ~/Library/LaunchAgents/com.user.yubikey-ssh-agent.plist      # remove our agent definition
+rm -r ~/.config/homebrew-ssh                                    # remove the terminal commands link
 ls ~/.zshrc.bak-* ~/.ssh/config.bak-*                           # pick the backup from BEFORE the first setup run
 cp ~/.zshrc.bak-<stamp> ~/.zshrc                                # ...or just delete the homebrew-ssh blocks
 cp ~/.ssh/config.bak-<stamp> ~/.ssh/config
 ```
 Optionally, uninstall the packages with `brew uninstall openssh`. Keep `yubico-piv-tool`/`opensc` if you use the YubiKey elsewhere.
+
+---
+
+## Development
+
+Install the dev tools once: `brew install shellcheck shfmt bats-core` (nothing extra is needed to *run* the scripts).
+
+| Command | What it does |
+|---|---|
+| `make check` | Everything below; CI runs the same on macOS for every push and pull request. |
+| `make lint` | shellcheck on all scripts and tests. |
+| `make fmt` / `make fmt-check` | Format with shfmt (style in `.editorconfig`) / show what would change. |
+| `make sizes` | Files ≤ 500 lines, functions ≤ 50 lines (`# size: allow <reason>` on the line before a function to exempt it). |
+| `make test` | bats tests. They never touch the real system: fake `HOME`, fake Homebrew tree, stubbed `launchctl`/`ssh`/`ssh-add`/`lsof`/`sdl-freerdp`. |
+| `make hooks` | Opt in to running `make check` before every commit. |
+
+The rules for changing the code are in `CLAUDE.md`.
