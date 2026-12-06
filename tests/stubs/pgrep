@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake pgrep: no processes.
+exit 1

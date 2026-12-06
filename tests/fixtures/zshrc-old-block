@@ -1,0 +1,9 @@
+# my own settings
+export EDITOR=vim
+
+# >>> homebrew-ssh >>> (managed by ~/fix-ssh/setup-homebrew-ssh.sh; edits inside are overwritten)
+alias hp-add='ssh-add -s x'
+# <<< homebrew-ssh <<<
+
+# added after the block
+export AFTER=1

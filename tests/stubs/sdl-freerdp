@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake FreeRDP client: records its arguments.
+printf 'sdl-freerdp %s\n' "$*" >>"${STUB_STATE:?}/calls"

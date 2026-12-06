@@ -1,0 +1,11 @@
+#!/bin/bash
+# Fake lsof: "listening" only for ports listed in $STUB_LISTEN_PORTS (space separated).
+for a in "$@"; do
+  case $a in
+    -iTCP:*)
+      port=${a#-iTCP:}
+      case " ${STUB_LISTEN_PORTS:-} " in *" $port "*) exit 0 ;; esac
+      ;;
+  esac
+done
+exit 1

@@ -1,0 +1,9 @@
+# my own settings
+export EDITOR=vim
+# use homebrew openssh
+export PATH="/opt/homebrew/opt/openssh/bin:$PATH"   
+alias ll='ls -l'
+export PKCS11_LIB="/opt/homebrew/lib/libykcs11.dylib"
+export PATH="/opt/homebrew/opt/openssh/bin:$PATH:/extra"
+
+
